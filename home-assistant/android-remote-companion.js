@@ -44,10 +44,58 @@ function netflixPlan(title){
   return steps;
 }
 
+// Taps use the normal click path. Held buttons send paced, individual presses.
+function bindHoldKeys(root, names, send) {
+  let active=null;
+  function stop() {
+    if(!active)return;
+    clearTimeout(active.timer);
+    active=null;
+  }
+  for(const b of root.querySelectorAll("[data-key]")){
+    const key=b.dataset.key;
+    if(!names.includes(key))continue;
+    let suppressClick=false;
+    const click=b.onclick;
+    b.style.touchAction="none";
+    b.oncontextmenu=e=>e.preventDefault();
+    b.onpointerdown=e=>{
+      if(e.button!==0||!e.isPrimary)return;
+      stop();suppressClick=false;
+      b.setPointerCapture(e.pointerId);
+      const press={id:e.pointerId,button:b};
+      active=press;
+      async function tick(){
+        if(active!==press||document.hidden||!b.isConnected){if(active===press)stop();return;}
+        suppressClick=true;
+        try{
+          if(await send(key)===false){if(active===press)stop();return;}
+          if(active===press)press.timer=setTimeout(tick,155);
+        }catch{if(active===press)stop();}
+      }
+      press.timer=setTimeout(tick,380);
+    };
+    function release(e){if(active?.button===b&&active.id===e.pointerId)stop();}
+    b.onpointerup=b.onpointercancel=b.onlostpointercapture=release;
+    b.onpointermove=e=>{
+      if(active?.button!==b||active.id!==e.pointerId)return;
+      const r=b.getBoundingClientRect();
+      if(e.clientX<r.left||e.clientY<r.top||e.clientX>r.right||e.clientY>r.bottom){
+        suppressClick=true;stop();
+      }
+    };
+    b.onclick=e=>{
+      if(suppressClick&&e.detail!==0){suppressClick=false;return;}
+      click.call(b,e);
+    };
+  }
+  return stop;
+}
+
 class AndroidRemoteCard extends HTMLElement {
   setConfig(config) {
     if (!config.entity?.startsWith("remote.")) throw Error("안방 TV의 remote 엔티티 ID를 입력하세요.");
-    if(this.entity!==config.entity){this.endSession();this.closeCapture();this.stopTyping();if(this.shadowRoot){this.searchTarget=null;this.showInput(false);}}
+    if(this.entity!==config.entity){this.stopHeld?.();this.endSession();this.closeCapture();this.stopTyping();if(this.shadowRoot){this.searchTarget=null;this.showInput(false);}}
     this.entity=config.entity;this.pipeline=config.pipeline;
     if(this.shadowRoot)return;
     const root=this.attachShadow({mode:"open"});
@@ -82,6 +130,9 @@ class AndroidRemoteCard extends HTMLElement {
     root.querySelectorAll("[data-search]").forEach(b=>b.onclick=()=>this.listen(b.dataset.search));
     this.el(".keyboard").onclick=()=>{this.closeCapture();this.stopTyping();this.searchTarget=null;this.voiceInputMode="query";this.el("form button").textContent="보내기";this.showInput(this.el("form").hidden,true);};
     root.querySelectorAll("[data-key]").forEach(b=>b.onclick=()=>{this.stopTyping();this.act("send_command",{command:b.dataset.key});});
+    this.stopHeld=bindHoldKeys(root,["DPAD_UP","DPAD_DOWN","DPAD_LEFT","DPAD_RIGHT","VOLUME_UP","VOLUME_DOWN"],key=>{
+      this.stopTyping();return this.act("send_command",{command:key});
+    });
     root.querySelectorAll("[data-app]").forEach(b=>{
       let timer,held=false;
       b.onpointerdown=()=>{held=false;timer=setTimeout(()=>{held=true;this.listen(b.dataset.app)},500)};
@@ -174,7 +225,10 @@ class AndroidRemoteCard extends HTMLElement {
     if(s.unsubscribe)s.unsubscribe().catch(()=>{});
     this.el(".voice").disabled=false;this.el(".voice span").textContent="음성 명령";
   }
-  disconnectedCallback(){this.endSession();this.closeCapture();this.stopTyping()}
+  handleBlur=()=>this.stopHeld?.();
+  handleVisibility=()=>{if(document.hidden)this.stopHeld?.();};
+  connectedCallback(){window.addEventListener("blur",this.handleBlur);document.addEventListener("visibilitychange",this.handleVisibility);}
+  disconnectedCallback(){window.removeEventListener("blur",this.handleBlur);document.removeEventListener("visibilitychange",this.handleVisibility);this.stopHeld?.();this.endSession();this.closeCapture();this.stopTyping()}
   async listen(app){
     if(this.session)return;
     this.closeCapture();this.stopTyping();
